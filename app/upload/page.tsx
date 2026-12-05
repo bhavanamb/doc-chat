@@ -30,15 +30,29 @@ export default function UploadPage() {
 
     try {
       const res = await fetch("/api/upload", { method: "POST", body: formData });
-      const data = await res.json();
+
+      // Read as text first: a crashed serverless function may return a
+      // non-JSON body (HTML or plain text), and we still want to show it.
+      const raw = await res.text();
+      let data: { error?: string; detail?: string } & Partial<UploadResult & object> = {};
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        // Not JSON — fall through and use the raw text below.
+      }
 
       if (!res.ok) {
-        setError(data.error ?? "Upload failed.");
+        const message =
+          [data.error, data.detail].filter(Boolean).join(" — ") ||
+          raw.slice(0, 300) ||
+          res.statusText;
+        setError(`Server error (${res.status}): ${message}`);
       } else {
-        setResult(data);
+        setResult(data as UploadResult);
       }
-    } catch {
-      setError("Network error — is the dev server running?");
+    } catch (err) {
+      // Request never completed (offline, DNS, CORS, etc.).
+      setError(`Request failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setLoading(false);
     }

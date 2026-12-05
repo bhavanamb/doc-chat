@@ -4,7 +4,9 @@
 // Request:  multipart/form-data with a single field named "file" containing a PDF.
 // Response: { pageCount, preview } where preview is the first 500 chars of the full text.
 
-import { PDFParse } from "pdf-parse";
+// unpdf bundles a serverless build of PDF.js (no DOMMatrix/canvas needed),
+// so it works on Vercel functions as well as locally.
+import { extractText } from "unpdf";
 
 export async function POST(req: Request) {
   // Parse the multipart form — Next.js App Router exposes this natively.
@@ -29,26 +31,25 @@ export async function POST(req: Request) {
     );
   }
 
-  // Convert the browser File/Blob to a Uint8Array that pdf-parse v2 expects.
-  const arrayBuffer = await file.arrayBuffer();
-  const data = new Uint8Array(arrayBuffer);
+  // Convert the browser File/Blob to a Uint8Array that unpdf expects.
+  const data = new Uint8Array(await file.arrayBuffer());
 
-  let textResult;
+  let totalPages: number;
+  let pages: string[];
   try {
-    // pdf-parse v2: instantiate with { data } then call getText().
-    const parser = new PDFParse({ data });
-    textResult = await parser.getText();
-    await parser.destroy();
+    // Extract text page by page — mergePages: false returns one string per page.
+    ({ totalPages, text: pages } = await extractText(data, { mergePages: false }));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error("[upload] pdf parse error:", err);
     return Response.json({ error: "Failed to parse PDF.", detail: message }, { status: 422 });
   }
 
+  const fullText = pages.join("\n\n");
+
   return Response.json({
-    // total is the number of pages in the PDF.
-    pageCount: textResult.total,
+    pageCount: totalPages,
     // First 500 characters of the full extracted text — quick sanity check.
-    preview: textResult.text.slice(0, 500),
+    preview: fullText.slice(0, 500),
   });
 }
