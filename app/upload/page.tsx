@@ -1,13 +1,15 @@
 "use client";
 
-// Upload page — Week 2 test harness.
-// Sends a PDF to /api/upload and shows the page count + text preview.
-// Week 3: this will trigger the full chunking → embedding → Supabase pipeline.
+// Upload page. Sends a PDF to /api/upload, which extracts, chunks, embeds and
+// saves it, then shows what was saved plus a text preview.
 
+import Link from "next/link";
 import { useState } from "react";
 
 type UploadResult = {
+  documentId: string;
   pageCount: number;
+  chunkCount: number;
   preview: string;
 } | null;
 
@@ -64,7 +66,7 @@ export default function UploadPage() {
         Upload a Document
       </h1>
       <p className="text-sm text-gray-400 mb-8">
-        Week 2 — PDF extraction test. Full ingestion pipeline coming in Week 3.
+        Your PDF is split into chunks, embedded, and saved.
       </p>
 
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -89,7 +91,7 @@ export default function UploadPage() {
                      hover:bg-gray-700 transition-colors
                      disabled:opacity-40 disabled:cursor-not-allowed"
         >
-          {loading ? "Parsing…" : "Upload & Parse"}
+          {loading ? "Processing…" : "Upload"}
         </button>
       </form>
 
@@ -104,7 +106,8 @@ export default function UploadPage() {
       {result && (
         <div className="mt-6 space-y-4">
           <p className="text-sm text-gray-700">
-            <span className="font-medium">Pages detected:</span> {result.pageCount}
+            <span className="font-medium">Saved {result.chunkCount} chunks</span> from{" "}
+            {result.pageCount} pages.
           </p>
 
           <div>
@@ -121,12 +124,12 @@ export default function UploadPage() {
       )}
 
       {/* Nav back to chat */}
-      <a
+      <Link
         href="/"
         className="inline-block mt-10 text-sm text-gray-400 hover:text-gray-700 underline"
       >
         ← Back to chat
-      </a>
+      </Link>
     </div>
   );
 }

@@ -4,6 +4,7 @@
 import { useChat } from "@ai-sdk/react";
 import { useState, useEffect, useRef } from "react";
 import ChatMessage from "@/components/ChatMessage";
+import type { UIMessage } from "@/types";
 
 export default function ChatPage() {
   const {
@@ -12,7 +13,7 @@ export default function ChatPage() {
     status, // "ready" | "submitted" | "streaming" | "error"
     stop, // () => void — cancels an in-progress stream
     error, // Error | undefined — set when the API call fails
-  } = useChat();
+  } = useChat<UIMessage>();
   // useChat() defaults to posting to /api/chat with no extra config needed.
 
   // AI SDK v7 no longer manages the input field — we do it ourselves.
@@ -43,7 +44,7 @@ export default function ChatPage() {
             Chat With Your Documents
           </h1>
           <p className="text-xs text-gray-400 mt-0.5">
-            Week 2 — streaming chat + PDF upload
+            Answers from your PDFs
           </p>
         </div>
         <a
@@ -59,8 +60,7 @@ export default function ChatPage() {
       <main className="flex-1 overflow-y-auto px-4 py-6">
         {messages.length === 0 && (
           <p className="text-center text-gray-400 text-sm mt-16">
-            Ask me anything. In Week 2 you&apos;ll be able to upload PDFs and
-            ask questions about them.
+            Upload a PDF, then ask a question about it.
           </p>
         )}
 

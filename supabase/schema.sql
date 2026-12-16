@@ -21,9 +21,28 @@ CREATE TABLE IF NOT EXISTS chunks (
   embedding   vector(1536)
 );
 
--- Index for fast cosine-similarity search over embeddings (Week 3+).
--- ivfflat requires at least some rows before it's useful; create it now so it's ready.
-CREATE INDEX IF NOT EXISTS chunks_embedding_idx
-  ON chunks
-  USING ivfflat (embedding vector_cosine_ops)
-  WITH (lists = 100);
+-- No vector index yet: exact search is fast at this size and never misses a match.
+-- An ivfflat index built on an empty table gives poor results, so remove the one
+-- created by earlier versions of this file.
+DROP INDEX IF EXISTS chunks_embedding_idx;
+
+-- Let the server (service role key) use these tables. Some Supabase projects don't
+-- grant this automatically, which shows up as "permission denied for table".
+GRANT SELECT, INSERT, UPDATE, DELETE ON documents, chunks TO service_role;
+
+-- Week 4: find the chunks whose meaning is closest to a question.
+-- supabase-js can't use pgvector's <=> operator directly, so we wrap it in a function
+-- and call it with supabase.rpc("match_chunks", ...).
+-- <=> is cosine DISTANCE (0 = same meaning), so 1 - distance gives similarity.
+CREATE OR REPLACE FUNCTION match_chunks(query_embedding vector(1536), match_count int DEFAULT 5)
+RETURNS TABLE (file_name text, page_number int, content text, similarity float8)
+LANGUAGE sql STABLE
+AS $$
+  SELECT d.file_name, c.page_number, c.content, 1 - (c.embedding <=> query_embedding)
+  FROM chunks c
+  JOIN documents d ON d.id = c.document_id
+  WHERE c.embedding IS NOT NULL
+  ORDER BY c.embedding <=> query_embedding
+  LIMIT match_count;
+$$;
+GRANT EXECUTE ON FUNCTION match_chunks TO service_role;

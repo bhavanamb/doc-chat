@@ -158,8 +158,8 @@ The pipeline this app will build, week by week:
 
 ```
 Week 2 (done):   Upload PDF → extract text page by page
-Week 3 (next):   Split text into chunks → embed each chunk → store in Supabase
-Week 4:          At chat time → embed the question → find similar chunks → inject into prompt
+Week 3 (done):   Split text into chunks → embed each chunk → store in Supabase
+Week 4 (done):   At chat time → embed the question → find similar chunks → inject into prompt
 ```
 
 ### Why pgvector?
@@ -177,6 +177,69 @@ Similar text → similar numbers → similar vectors.
 pgvector's `<=>` operator does a cosine similarity search over millions of vectors in
 milliseconds, finding the chunks most relevant to the user's question.
 
+### How ingest works (Week 3)
+
+"Ingest" = everything that happens between picking a PDF and having it searchable.
+`lib/ingest.ts` runs the steps in order:
+
+```
+PDF → extractText() → chunkText() → embedChunks() → documentStore → Supabase
+       one string      ~1000-char     1536 numbers    1 documents row
+       per page        pieces         per piece       + many chunks rows
+```
+
+**Why chunk?** One embedding for a whole PDF would blur every topic together. Small
+pieces let the search find the specific passage that answers a question.
+
+**Why overlap?** Each chunk repeats the last 200 characters of the one before it. A
+sentence cut at one boundary usually appears whole in the next chunk.
+
+**Why chunk each page separately?** Every chunk gets exactly one page number, so
+Week 4 can show "page 4" next to an answer.
+
+**Why embed before saving?** If OpenAI fails, nothing has been written yet. If saving
+the chunks fails, the document row is deleted, and `ON DELETE CASCADE` removes its chunks.
+
+### Dependency injection — props for functions
+
+`ingestDocument` doesn't import Supabase or OpenAI. It receives them as arguments, the
+way a component receives props:
+
+```ts
+// The real app (app/api/upload/route.ts):
+ingestDocument(file.name, pages, { store: documentStore, embed: embedChunks });
+
+// A test (tests/ingest.test.ts):
+ingestDocument("a.pdf", ["one"], { store: memoryStore(), embed: fakeEmbed });
+```
+
+So `npm test` checks the whole pipeline without a database or any API cost. The tests
+use Node's built-in test runner, so there's no Jest or Vitest to install.
+
+---
+
+### How answering works (Week 4)
+
+`app/api/chat/route.ts` runs on every message:
+
+```
+messages → getLatestQuestion() → findRelevantChunks() → buildSystemPrompt() → streamText()
+            newest user text      embed it, then          "use only these
+                                  match_chunks in SQL      excerpts: ..."
+```
+
+**Why only the latest question?** The browser sends the whole conversation each time.
+Searching for "Who wrote this?" finds better matches than searching the full chat.
+
+**Why the same embedding model?** The question and the chunks must be turned into
+vectors by the same model (`text-embedding-3-small`), or their numbers mean different things.
+
+**How sources reach the UI.** `toUIMessageStreamResponse({ messageMetadata })` attaches
+`{ sources }` to the assistant message as it starts streaming. In the browser it's
+`message.metadata.sources`; `components/ChatMessage.tsx` shows each file/page once
+using a `Set`. Typing `useChat<UIMessage>()` with our own `UIMessage` type
+(`types/index.ts`) is what makes `metadata.sources` type-checked.
+
 ---
 
 ## 6. Key files at a glance
@@ -186,10 +249,15 @@ milliseconds, finding the chunks most relevant to the user's question.
 | `app/page.tsx` | Chat UI, `useChat` hook | Browser |
 | `app/upload/page.tsx` | PDF upload form | Browser |
 | `app/api/chat/route.ts` | Streams OpenAI responses | Server |
-| `app/api/upload/route.ts` | Parses PDF, returns text | Server |
+| `app/api/upload/route.ts` | Parses PDF, runs the ingest pipeline | Server |
 | `lib/supabase.ts` | Supabase client (service role) | Server only |
-| `lib/chunking.ts` | Splits text into chunks (TODO) | Server |
-| `lib/embeddings.ts` | Calls OpenAI embeddings (TODO) | Server |
+| `lib/chunking.ts` | Splits text into overlapping chunks | Server |
+| `lib/embeddings.ts` | Turns chunks into vectors via OpenAI | Server |
+| `lib/ingest.ts` | Runs chunk → embed → save, cleans up on failure | Server |
+| `lib/documentStore.ts` | Saves documents and chunks to Supabase | Server only |
+| `lib/retrieval.ts` | Embeds a question, finds the closest chunks | Server only |
+| `lib/rag.ts` | Picks the question, builds the system prompt | Server |
+| `tests/*.test.ts` | Automated tests — run `npm test` | Your machine |
 | `supabase/schema.sql` | DB schema — run in SQL editor | Supabase |
 | `components/ChatMessage.tsx` | Single message bubble | Browser |
 | `types/index.ts` | Shared TypeScript types | Both |
@@ -209,17 +277,17 @@ Everything else stays on the server. This is why `lib/supabase.ts` reads
 `process.env.SUPABASE_SERVICE_ROLE_KEY` safely — that file is only ever
 imported in API routes, never in a `"use client"` component.
 
-If you ever accidentally import a server-only file in a client component,
-Next.js will throw a build error. Good — it's protecting your secrets.
+Next.js does **not** automatically stop you importing `lib/supabase.ts` into a client
+component. The key itself wouldn't leak (it's `undefined` in the browser), but the page
+would crash. To get a build error instead, add `import "server-only"` to the file.
 
 ---
 
 ## 8. Things that tripped us up (and why)
 
-**pdf-parse v2 needed `serverExternalPackages`** — Next.js's bundler tried to
-webpack-compile pdfjs-dist (which pdf-parse uses internally), breaking its native
-Node.js modules. Adding it to `serverExternalPackages` in `next.config.ts` tells
-Next.js to leave it alone and let Node.js require it directly.
+**pdf-parse didn't work on Vercel** — it relies on browser features like `DOMMatrix`
+that serverless functions don't have. We replaced it with `unpdf`, which bundles a
+version of PDF.js made for serverless.
 
 **AI SDK v7 has no `handleSubmit` or `input`** — Older tutorials show:
 ```ts
@@ -231,3 +299,14 @@ The hook only manages AI state (messages, streaming status, errors).
 **`toDataStreamResponse()` was renamed** — v7 uses `toUIMessageStreamResponse()`.
 The stream format also changed from a simple text stream to a JSON event stream so
 the client can receive structured data (tool calls, file parts, etc.) in the future.
+
+**Supabase "permission denied for table"** — the key was right, but the tables hadn't
+granted access to its role (`service_role`). A valid key says who you are; a `GRANT`
+says what you can touch. The fix is the `GRANT` line in `supabase/schema.sql`.
+
+**supabase-js doesn't throw on errors** — it returns `{ data, error }`. `try/catch` alone
+won't notice a failed insert, so check `error` after every call.
+
+**A vector index on an empty table hurts search** — `ivfflat` groups rows into clusters
+when it's created. With no rows there's nothing to group, so it can miss good matches.
+We dropped it; checking every row is fast enough at this size.

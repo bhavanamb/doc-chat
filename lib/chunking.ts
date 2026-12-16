@@ -1,30 +1,39 @@
 // Text chunking — splits extracted PDF text into overlapping chunks
 // that are small enough to embed and retrieve accurately.
 
-// TODO: implement chunkText
+export type PageText = { text: string; pageNumber: number };
+export type Chunk = { text: string; pageNumber: number };
+
+// Slides a window of `chunkSize` characters over each page. Each step moves
+// forward by (chunkSize - overlap), so neighbouring chunks share some text and
+// a sentence cut at one boundary still appears whole in the next chunk.
 //
-// Inputs:
-//   pages: { text: string; pageNumber: number }[]
-//     — array of pages returned by the PDF parser, each with its raw text
-//       and 1-based page number.
-//   options?: { chunkSize?: number; overlap?: number }
-//     — chunkSize: target character count per chunk (default ~1000)
-//     — overlap: how many characters to repeat at the start of the next
-//       chunk so context isn't lost at boundaries (default ~200)
-//
-// Output:
-//   { text: string; pageNumber: number }[]
-//     — array of chunks, each carrying the page it came from so we can
-//       show the user which page a retrieved answer came from.
-//
-// Suggested approach:
-//   1. Loop over each page's text.
-//   2. Slide a window of `chunkSize` characters, stepping by (chunkSize - overlap).
-//   3. Trim whitespace and skip empty chunks.
+// Pages are chunked separately so every chunk has exactly one page number,
+// which lets us cite "page 4" next to an answer.
 export function chunkText(
-  _pages: { text: string; pageNumber: number }[],
-  _options?: { chunkSize?: number; overlap?: number }
-): { text: string; pageNumber: number }[] {
-  // TODO: implement
-  return [];
+  pages: PageText[],
+  { chunkSize = 1000, overlap = 200 }: { chunkSize?: number; overlap?: number } = {}
+): Chunk[] {
+  if (overlap < 0 || chunkSize <= overlap) {
+    // Otherwise the window would never move forward: an infinite loop.
+    throw new RangeError("overlap must be >= 0 and smaller than chunkSize");
+  }
+
+  const chunks: Chunk[] = [];
+
+  for (const { text, pageNumber } of pages) {
+    // Some PDFs contain null characters, which Postgres text columns reject.
+    const clean = text.replaceAll("\u0000", "").trim();
+
+    for (let start = 0; start < clean.length; start += chunkSize - overlap) {
+      const chunk = clean.slice(start, start + chunkSize).trim();
+      if (chunk) chunks.push({ text: chunk, pageNumber });
+
+      // This window reached the end of the page; another step would only
+      // produce a chunk made entirely of overlap.
+      if (start + chunkSize >= clean.length) break;
+    }
+  }
+
+  return chunks;
 }
